@@ -53,6 +53,16 @@ struct JsonValue {
 };
 using JsonObject = std::unordered_map<std::string, JsonValue>;
 
+/** connect 控制消息的严格解析结果（协议文档要求 sessionId 非 0、port 1-65535） */
+struct ConnectSpec {
+  uint32_t sessionId = 0;
+  std::string host;
+  uint16_t port = 0;
+  std::string mode = kModeTcpOverWss;
+};
+/** 严格解析 connect 消息；字段类型/取值范围不合规时返回 nullopt 并给出 reason */
+std::optional<ConnectSpec> parseConnectSpec(const JsonObject& msg, std::string* reason);
+
 /** 解析控制消息文本帧；非对象 / 缺 type 返回 nullopt */
 std::optional<JsonObject> parseControlMessage(const std::string& text);
 

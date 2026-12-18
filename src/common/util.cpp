@@ -33,6 +33,21 @@ bool iequals(const std::string& a, const std::string& b) {
   return true;
 }
 
+bool parsePortString(const std::string& s, uint16_t& out) {
+  if (s.empty() || s.size() > 5) return false;
+  for (unsigned char c : s) {
+    if (!std::isdigit(c)) return false;
+  }
+  try {
+    const int v = std::stoi(s);
+    if (v < 1 || v > 65535) return false;
+    out = static_cast<uint16_t>(v);
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
 int64_t nowMs() {
   using namespace std::chrono;
   return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();

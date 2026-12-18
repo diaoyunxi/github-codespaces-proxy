@@ -11,11 +11,14 @@ namespace hwp {
 
 bool parseWsUrl(const std::string& url, ParsedUrl& out) {
   std::string rest;
+  // ws:// 与 http:// 的默认端口是 80；wss:// / https:// / 无 scheme 才是 443
+  out.port = 443;
   if (url.rfind("wss://", 0) == 0) {
     out.tls = true;
     rest = url.substr(6);
   } else if (url.rfind("ws://", 0) == 0) {
     out.tls = false;
+    out.port = 80;
     rest = url.substr(5);
   } else if (url.rfind("https://", 0) == 0) {
     // GitHub Codespaces 等转发地址通常是 https://，但隧道本身仍是 wss，自动转换
@@ -23,6 +26,7 @@ bool parseWsUrl(const std::string& url, ParsedUrl& out) {
     rest = url.substr(8);
   } else if (url.rfind("http://", 0) == 0) {
     out.tls = false;
+    out.port = 80;
     rest = url.substr(7);
   } else {
     // 无 scheme：默认按 wss（边缘 TLS 终止场景），便于直接粘贴 Codespaces 转发地址
@@ -40,21 +44,13 @@ bool parseWsUrl(const std::string& url, ParsedUrl& out) {
     out.host = authority.substr(1, end - 1);
     const auto colon = authority.find(':', end);
     if (colon != std::string::npos) {
-      try {
-        out.port = static_cast<uint16_t>(std::stoi(authority.substr(colon + 1)));
-      } catch (...) {
-        return false;
-      }
+      if (!parsePortString(authority.substr(colon + 1), out.port)) return false;
     }
   } else {
     const auto colon = authority.rfind(':');
     if (colon != std::string::npos && authority.find(':') == colon) {
       out.host = authority.substr(0, colon);
-      try {
-        out.port = static_cast<uint16_t>(std::stoi(authority.substr(colon + 1)));
-      } catch (...) {
-        return false;
-      }
+      if (!parsePortString(authority.substr(colon + 1), out.port)) return false;
     } else {
       out.host = authority;
     }
