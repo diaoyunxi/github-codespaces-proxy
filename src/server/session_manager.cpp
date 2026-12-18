@@ -67,17 +67,22 @@ void SessionManager::sendError(uint32_t sessionId, const std::string& message) {
 }
 
 void SessionManager::handleConnect(const JsonObject& msg) {
-  const auto itId = msg.find("sessionId");
-  const auto itHost = msg.find("host");
-  const auto itPort = msg.find("port");
-  if (itId == msg.end() || !itId->second.isNumber || itHost == msg.end() ||
-      !itHost->second.isString || itPort == msg.end() || !itPort->second.isNumber) {
-    sendJson("{\"type\":\"error\",\"sessionId\":0,\"message\":\"invalid connect message\"}");
+  // 校验统一放在协议层：明文 ws 与 TLS wss 两条 onText 路径都必须经过同一道关卡，
+  // 不能依赖入口处（原先 if/else 两个分支都调用本函数，校验实际是死代码）。
+  std::string reason;
+  const auto spec = parseConnectSpec(msg, &reason);
+  if (!spec) {
+    sendError(0, reason.empty() ? "invalid connect message" : reason);
     return;
   }
-  const uint32_t sessionId = static_cast<uint32_t>(itId->second.num);
-  const std::string host = itHost->second.str;
-  const uint16_t port = static_cast<uint16_t>(itPort->second.num);
+  const uint32_t sessionId = spec->sessionId;
+  const std::string host = spec->host;
+  const uint16_t port = spec->port;
+  const std::string mode = spec->mode;
+  if (mode != kModeTcpOverWss) {
+    sendError(sessionId, "unsupported mode: " + mode);
+    return;
+  }
 
   if (closed_.load()) return;
 
@@ -91,13 +96,6 @@ void SessionManager::handleConnect(const JsonObject& msg) {
       sendError(sessionId, "per-connection session limit reached");
       return;
     }
-  }
-
-  std::string mode = kModeTcpOverWss;
-  if (auto it = msg.find("mode"); it != msg.end() && it->second.isString) mode = it->second.str;
-  if (mode != kModeTcpOverWss) {
-    sendError(sessionId, "unsupported mode: " + mode);
-    return;
   }
 
   auto session = std::make_shared<Session>(sessionId, host, port, mode);

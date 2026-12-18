@@ -285,17 +285,8 @@ void handleConnection(std::shared_ptr<TcpSocket> rawSock, const ServerConfig& cf
     const auto typeIt = msg->find("type");
     const std::string type = typeIt->second.str;
     if (type == "connect") {
-      const auto itId = msg->find("sessionId");
-      const auto itHost = msg->find("host");
-      const auto itPort = msg->find("port");
-      if (itId == msg->end() || !itId->second.isNumber || itHost == msg->end() ||
-          !itHost->second.isString || itPort == msg->end() || !itPort->second.isNumber ||
-          itHost->second.str.empty() || !isValidPort(static_cast<int>(itPort->second.num)) ||
-          !isValidSessionId(static_cast<uint32_t>(itId->second.num))) {
-        manager->handleConnect(*msg);  // 内部会回 invalid connect message
-      } else {
-        manager->handleConnect(*msg);
-      }
+      // 字段类型与取值范围由 SessionManager::handleConnect -> parseConnectSpec 统一校验
+      manager->handleConnect(*msg);
       return;
     }
     if (type == "half-close") {

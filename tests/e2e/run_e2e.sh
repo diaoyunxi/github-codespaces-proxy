@@ -124,7 +124,7 @@ OUT="$(timeout 15 curl -s -x "$PROXY" http://9.9.9.9:$HTTP_PORT/abs-path)"
 check "绝对 URL request-target 透传" "OK-HTTP GET http://9.9.9.9:$HTTP_PORT/abs-path" "$OUT"
 
 echo "== 3) SSRF 拦截私有地址 =="
-OUT="$(timeout 15 curl -s -o /dev/null -w '%{http_code}' -x "$PROXY" http://10.0.0.5:80/x)"
+OUT="$(timeout 15 curl -s -o "$WORK/ssrf.out" -w '%{http_code}' -x "$PROXY" http://10.0.0.5:80/x)"
 check "私有 IP 返回 502" "502" "$OUT"
 
 echo "== 4) 1MB 大响应 =="

@@ -17,11 +17,7 @@ bool parseHostHeader(const std::string& hostHeader, uint16_t defaultPort, std::s
     if (end == std::string::npos) return false;
     host = value.substr(1, end - 1);
     if (end + 1 < value.size() && value[end + 1] == ':') {
-      try {
-        port = static_cast<uint16_t>(std::stoi(value.substr(end + 2)));
-      } catch (...) {
-        return false;
-      }
+      if (!parsePortString(value.substr(end + 2), port)) return false;
     } else {
       port = defaultPort;
     }
@@ -31,11 +27,7 @@ bool parseHostHeader(const std::string& hostHeader, uint16_t defaultPort, std::s
   if (colon != std::string::npos && colon + 1 < value.size() &&
       value.find(':') == colon && std::isdigit(static_cast<unsigned char>(value[colon + 1]))) {
     host = value.substr(0, colon);
-    try {
-      port = static_cast<uint16_t>(std::stoi(value.substr(colon + 1)));
-    } catch (...) {
-      return false;
-    }
+    if (!parsePortString(value.substr(colon + 1), port)) return false;
   } else {
     host = value;
     port = defaultPort;
