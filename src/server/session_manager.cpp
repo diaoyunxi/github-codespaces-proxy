@@ -47,6 +47,10 @@ void SessionManager::stop() {
     if (t.joinable()) t.join();
   }
   workers_.clear();
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    finishedWorkers_.clear();
+  }
 }
 
 size_t SessionManager::sessionCount() {
@@ -170,14 +174,14 @@ void SessionManager::targetReadLoop(std::shared_ptr<Session> session) {
     const ssize_t n = session->socket_->readSome(buf.data(), buf.size(), 500);
     if (n == 0) {
       closeSession(session, "target closed", true);
-      return;
+      break;
     }
     if (n < 0) {
       // 超时 / 错误：检查空闲
       const int64_t idleFor = nowMs() - session->lastActiveMs_;
       if (idleFor > cfg_.idleTimeoutMs) {
         closeSession(session, "target idle timeout", true);
-        return;
+        break;
       }
       continue;
     }
@@ -190,13 +194,17 @@ void SessionManager::targetReadLoop(std::shared_ptr<Session> session) {
     Bytes frame = encodeDataFrame(session->id_, buf.data(), static_cast<size_t>(n));
     if (!ws_ || ws_->state() != WsState::Open) {
       closeSession(session, "wss closed", false);
-      return;
+      break;
     }
     if (!ws_->sendBinary(frame.data(), frame.size())) {
       closeSession(session, "wss send failed", false);
-      return;
+      break;
     }
   }
+  // 读线程退出时登记自身 id，reapWorkersLocked 才能在别的线程里 join 它。
+  // 此前 finishedWorkers_ 从未被写入，workers_ 里已结束的 thread 句柄永不回收。
+  std::lock_guard<std::mutex> lk(mutex_);
+  finishedWorkers_.insert(std::this_thread::get_id());
 }
 
 void SessionManager::handleData(const uint8_t* data, size_t len) {
@@ -285,8 +293,10 @@ void SessionManager::reapWorkersLocked() {
   std::vector<std::thread> keep;
   keep.reserve(workers_.size());
   for (auto& t : workers_) {
-    if (finishedWorkers_.count(t.get_id())) {
+    const std::thread::id id = t.get_id();
+    if (finishedWorkers_.count(id)) {
       if (t.joinable()) t.join();
+      finishedWorkers_.erase(id);
     } else {
       keep.push_back(std::move(t));
     }
@@ -294,7 +304,10 @@ void SessionManager::reapWorkersLocked() {
   workers_ = std::move(keep);
 }
 
-void SessionManager::reapWorkers(bool) {}
+void SessionManager::reapWorkers(bool) {
+  std::lock_guard<std::mutex> lk(mutex_);
+  reapWorkersLocked();
+}
 
 void SessionManager::destroyAll(const std::string& reason) {
   closed_.store(true);
