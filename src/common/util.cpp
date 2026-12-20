@@ -33,6 +33,21 @@ bool iequals(const std::string& a, const std::string& b) {
   return true;
 }
 
+bool parsePortString(const std::string& s, uint16_t& out) {
+  // 逐字符累加并按数值校验：允许任意数量的前导零（如 "00000080"），
+  // 同时避免 stoi 对超长数字抛异常，也不会因长度 > 5 误拒合法端口。
+  if (s.empty()) return false;
+  unsigned long long v = 0;
+  for (unsigned char c : s) {
+    if (!std::isdigit(c)) return false;
+    v = v * 10 + static_cast<unsigned>(c - '0');
+    if (v > 65535) return false;
+  }
+  if (v < 1) return false;
+  out = static_cast<uint16_t>(v);
+  return true;
+}
+
 int64_t nowMs() {
   using namespace std::chrono;
   return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();

@@ -1,6 +1,7 @@
 #include "protocol.hpp"
 
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -194,6 +195,49 @@ class Scanner {
 };
 
 }  // namespace
+
+std::optional<ConnectSpec> parseConnectSpec(const JsonObject& msg, std::string* reason) {
+  auto fail = [reason](const char* r) -> std::optional<ConnectSpec> {
+    if (reason) *reason = r;
+    return std::nullopt;
+  };
+  const auto itType = msg.find("type");
+  if (itType == msg.end() || !itType->second.isString || itType->second.str != "connect") {
+    return fail("not a connect message");
+  }
+  const auto itId = msg.find("sessionId");
+  const auto itHost = msg.find("host");
+  const auto itPort = msg.find("port");
+  if (itId == msg.end() || !itId->second.isNumber || itHost == msg.end() ||
+      !itHost->second.isString || itPort == msg.end() || !itPort->second.isNumber) {
+    return fail("invalid connect message");
+  }
+  const double idNum = itId->second.num;
+  const double portNum = itPort->second.num;
+  // JSON 数字是 double：先确认有限且为整数，再收窄到 uint32/uint16，
+  // 避免 static_cast 把 70000 截断成 4464、把 0 或 1.5 静默变成合法值（UB/协议违规）。
+  if (!std::isfinite(idNum) || std::floor(idNum) != idNum || idNum < 1.0 ||
+      idNum > static_cast<double>(kSessionIdMax)) {
+    return fail("invalid sessionId in connect message");
+  }
+  // 必须先确认落在 int/端口有效范围内，再 static_cast；否则超范围的
+  // 有限整数转换成 int 是未定义行为，服务端无法稳定拒绝畸形消息。
+  if (!std::isfinite(portNum) || std::floor(portNum) != portNum ||
+      portNum < 1.0 || portNum > 65535.0 ||
+      !isValidPort(static_cast<int>(portNum))) {
+    return fail("invalid port in connect message");
+  }
+  if (itHost->second.str.empty()) return fail("empty host in connect message");
+  ConnectSpec spec;
+  spec.sessionId = static_cast<uint32_t>(idNum);
+  spec.port = static_cast<uint16_t>(portNum);
+  spec.host = itHost->second.str;
+  if (auto it = msg.find("mode"); it != msg.end()) {
+    if (!it->second.isString || it->second.str.empty()) return fail("invalid mode in connect message");
+    spec.mode = it->second.str;
+  }
+  return spec;
+}
 
 std::optional<JsonObject> parseControlMessage(const std::string& text) {
   Scanner sc(text);

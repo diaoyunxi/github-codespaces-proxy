@@ -12,6 +12,8 @@ std::string toLower(std::string s);
 std::string trim(const std::string& s);
 bool iequals(const std::string& a, const std::string& b);
 int64_t nowMs();
+/** 严格解析 1-65535 的十进制端口字符串；拒绝越界/非数字/空串，避免 uint16_t 截断 */
+bool parsePortString(const std::string& s, uint16_t& out);
 
 /** 写 4 字节大端 */
 inline void putU32BE(uint8_t* p, uint32_t v) {

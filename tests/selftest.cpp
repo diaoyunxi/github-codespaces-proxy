@@ -4,10 +4,13 @@
 #include <stdexcept>
 #include <string>
 
+#include "../src/client/local_proxy.hpp"
+#include "../src/client/tunnel.hpp"
 #include "../src/common/base64.hpp"
 #include "../src/common/protocol.hpp"
 #include "../src/common/sha1.hpp"
 #include "../src/common/ssrf.hpp"
+#include "../src/common/util.hpp"
 #include "../src/common/websocket.hpp"
 
 using namespace hwp;
@@ -140,10 +143,144 @@ static void testHashAndBase64() {
         "base64 decode");
 }
 
+// ------------------------------------------------------------------
+// 审查回归：connect 消息严格校验 / 端口字符串 / ws(s) URL 默认端口
+// ------------------------------------------------------------------
+static std::optional<ConnectSpec> specFrom(const std::string& text, std::string* reason = nullptr) {
+  const auto msg = parseControlMessage(text);
+  if (!msg) return std::nullopt;
+  return parseConnectSpec(*msg, reason);
+}
+
+static void testConnectSpec() {
+  const std::string ok =
+      R"({"type":"connect","sessionId":305419896,"host":"example.com","port":443,"mode":"tcp-over-wss"})";
+  std::string reason;
+  const auto s = specFrom(ok, &reason);
+  CHECK(s.has_value(), "valid connect spec");
+  if (s) {
+    CHECK(s->sessionId == 305419896u, "connect spec sessionId");
+    CHECK(s->host == "example.com", "connect spec host");
+    CHECK(s->port == 443, "connect spec port");
+    CHECK(s->mode == kModeTcpOverWss, "connect spec mode");
+  }
+  CHECK(reason.empty(), "valid connect reason empty");
+
+  const auto noMode = specFrom(R"({"type":"connect","sessionId":1,"host":"h","port":80})");
+  CHECK(noMode.has_value() && noMode->mode == kModeTcpOverWss, "default mode");
+
+  // port 越界/非整数/非法值：原先 static_cast<uint16_t> 会把 70000 截断成 4464
+  const char* badPorts[] = {
+      R"({"type":"connect","sessionId":1,"host":"h","port":70000})",
+      R"({"type":"connect","sessionId":1,"host":"h","port":0})",
+      R"({"type":"connect","sessionId":1,"host":"h","port":-1})",
+      R"({"type":"connect","sessionId":1,"host":"h","port":443.5})",
+      R"({"type":"connect","sessionId":1,"host":"h","port":1e309})",
+      R"({"type":"connect","sessionId":1,"host":"h","port":"443"})",
+      R"({"type":"connect","sessionId":1,"host":"h"})",
+  };
+  for (const char* raw : badPorts) {
+    CHECK(!specFrom(raw).has_value(), std::string("reject bad port: ") + raw);
+  }
+  const char* badIds[] = {
+      R"({"type":"connect","sessionId":0,"host":"h","port":443})",
+      R"({"type":"connect","sessionId":4294967296,"host":"h","port":443})",
+      R"({"type":"connect","sessionId":1.5,"host":"h","port":443})",
+      R"({"type":"connect","sessionId":-1,"host":"h","port":443})",
+      R"({"type":"connect","sessionId":"1","host":"h","port":443})",
+      R"({"type":"connect","host":"h","port":443})",
+  };
+  for (const char* raw : badIds) {
+    CHECK(!specFrom(raw).has_value(), std::string("reject bad sessionId: ") + raw);
+  }
+  CHECK(!specFrom(R"({"type":"connect","sessionId":1,"host":"","port":443})").has_value(),
+        "reject empty host");
+  CHECK(!specFrom(R"({"type":"connect","sessionId":1,"host":"h","port":443,"mode":""})").has_value(),
+        "reject empty mode");
+  CHECK(!specFrom(R"({"type":"connect","sessionId":1,"host":"h","port":443,"mode":7})").has_value(),
+        "reject non-string mode");
+  CHECK(!specFrom("not json").has_value(), "reject non-json");
+  CHECK(!specFrom(R"({"type":"close","sessionId":1,"host":"h","port":443})").has_value(),
+        "reject non-connect type");
+
+  std::string why;
+  CHECK(!specFrom(R"({"type":"connect","sessionId":1,"host":"h","port":70000})", &why).has_value(),
+        "bad port rejected with reason");
+  CHECK(why.find("port") != std::string::npos, "reason mentions port");
+}
+
+static void testPortParsing() {
+  uint16_t port = 0;
+  CHECK(parsePortString("80", port) && port == 80, "parsePortString 80");
+  CHECK(parsePortString("65535", port) && port == 65535, "parsePortString 65535");
+  CHECK(parsePortString("1", port) && port == 1, "parsePortString 1");
+  const char* bad[] = {"", "0", "65536", "70000", "-1", "80abc", "abc", "999999999999", " 80", "8 0"};
+  for (const char* raw : bad) {
+    CHECK(!parsePortString(raw, port), std::string("parsePortString rejects: ") + raw);
+  }
+
+  std::string host;
+  CHECK(parseHostHeader("example.com", 80, host, port) && host == "example.com" && port == 80,
+        "parseHostHeader default port");
+  CHECK(parseHostHeader("example.com:443", 80, host, port) && port == 443,
+        "parseHostHeader explicit port");
+  CHECK(!parseHostHeader("example.com:70000", 80, host, port), "parseHostHeader rejects 70000");
+  CHECK(!parseHostHeader("example.com:0", 80, host, port), "parseHostHeader rejects 0");
+  CHECK(parseHostHeader("[::1]:443", 80, host, port) && host == "::1" && port == 443,
+        "parseHostHeader ipv6");
+  CHECK(!parseHostHeader("[::1]:70000", 80, host, port), "parseHostHeader ipv6 rejects 70000");
+  CHECK(parseHostHeader("[::1]", 443, host, port) && port == 443,
+        "parseHostHeader ipv6 default");
+
+  CHECK(parseAbsoluteTarget("http://example.com:8080/path", host, port) && port == 8080,
+        "parseAbsoluteTarget http");
+  CHECK(parseAbsoluteTarget("https://example.com/x", host, port) && port == 443,
+        "parseAbsoluteTarget https");
+  CHECK(!parseAbsoluteTarget("http://example.com:70000/x", host, port),
+        "parseAbsoluteTarget rejects 70000");
+  CHECK(!parseAbsoluteTarget("/relative", host, port), "parseAbsoluteTarget rejects relative");
+
+  // 前导零合法：不能只因为字符串长度 > 5 就拒绝
+  CHECK(parsePortString("00000080", port) && port == 80, "parsePortString leading zeroes");
+  CHECK(parsePortString("0000065535", port) && port == 65535,
+        "parsePortString long leading zeroes");
+  CHECK(!parsePortString("0000065536", port), "parsePortString leading zeroes out of range");
+  // 非 IPv6 authority 的冒号必须当作显式端口分隔符
+  CHECK(!parseHostHeader("example.com:", 80, host, port), "parseHostHeader rejects empty port");
+  CHECK(!parseHostHeader("example.com:http", 80, host, port),
+        "parseHostHeader rejects non-digit port");
+  CHECK(!parseHostHeader("example.com:443:80", 80, host, port),
+        "parseHostHeader rejects multiple colons");
+  ParsedUrl u;
+  CHECK(parseWsUrl("ws://example.com:00000080/", u) && u.port == 80,
+        "parseWsUrl leading-zero port");
+}
+
+static void testWsUrl() {
+  ParsedUrl u;
+  CHECK(parseWsUrl("wss://example.com/", u) && u.tls && u.port == 443 && u.host == "example.com",
+        "wss default port 443");
+  CHECK(parseWsUrl("https://example.com/", u) && u.tls && u.port == 443, "https default port 443");
+  CHECK(parseWsUrl("example.com/", u) && u.tls && u.port == 443, "no-scheme default port 443");
+  CHECK(parseWsUrl("ws://example.com/", u) && !u.tls && u.port == 80, "ws default port 80");
+  CHECK(parseWsUrl("http://example.com/", u) && !u.tls && u.port == 80, "http default port 80");
+  CHECK(u.hostHeader == "example.com:80", "hostHeader uses parsed port");
+  CHECK(parseWsUrl("ws://example.com:18446/", u) && u.port == 18446, "ws explicit port");
+  CHECK(parseWsUrl("wss://example.com:8443/foo", u) && u.port == 8443 && u.path == "/foo",
+        "wss explicit port and path");
+  CHECK(!parseWsUrl("ws://example.com:70000/", u), "ws rejects port 70000");
+  CHECK(!parseWsUrl("wss://example.com:70000/", u), "wss rejects port 70000");
+  CHECK(!parseWsUrl("ws://example.com:0/", u), "ws rejects port 0");
+  CHECK(!parseWsUrl("ws:///", u), "ws rejects empty host");
+}
+
 int main() {
   testProtocol();
   testSsrf();
   testHashAndBase64();
+  testConnectSpec();
+  testPortParsing();
+  testWsUrl();
   std::printf("passed=%d failed=%d\n", g_passed, g_failed);
   return g_failed == 0 ? 0 : 1;
 }

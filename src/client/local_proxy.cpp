@@ -17,25 +17,19 @@ bool parseHostHeader(const std::string& hostHeader, uint16_t defaultPort, std::s
     if (end == std::string::npos) return false;
     host = value.substr(1, end - 1);
     if (end + 1 < value.size() && value[end + 1] == ':') {
-      try {
-        port = static_cast<uint16_t>(std::stoi(value.substr(end + 2)));
-      } catch (...) {
-        return false;
-      }
+      if (!parsePortString(value.substr(end + 2), port)) return false;
     } else {
       port = defaultPort;
     }
     return !host.empty();
   }
-  const auto colon = value.rfind(':');
-  if (colon != std::string::npos && colon + 1 < value.size() &&
-      value.find(':') == colon && std::isdigit(static_cast<unsigned char>(value[colon + 1]))) {
+  // 非 IPv6 authority 中的冒号一律是显式端口分隔符：空后缀、非数字后缀、
+  // 多个冒号都不能被当成主机名的一部分而静默套用默认端口。
+  const auto colon = value.find(':');
+  if (colon != std::string::npos) {
+    if (colon != value.rfind(':')) return false;
     host = value.substr(0, colon);
-    try {
-      port = static_cast<uint16_t>(std::stoi(value.substr(colon + 1)));
-    } catch (...) {
-      return false;
-    }
+    if (!parsePortString(value.substr(colon + 1), port)) return false;
   } else {
     host = value;
     port = defaultPort;

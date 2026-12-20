@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.16)
-project(http-over-wss-proxy VERSION 1.0.1 LANGUAGES CXX)
+# 版本唯一来源：VERSION 文件（build.yml 用它打 release tag，CPack 与
+# HWP_VERSION 宏用 PROJECT_VERSION）。此前硬编码 1.0.1 与 VERSION(1.1.0) 漂移，
+# 导致 v1.1.0 发布的 .deb 实际版本为 1.0.1，自更新也会反复判定「有新版本」。
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" HWP_VERSION_STRING)
+string(STRIP "${HWP_VERSION_STRING}" HWP_VERSION_STRING)
+project(http-over-wss-proxy VERSION ${HWP_VERSION_STRING} LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -85,7 +90,8 @@ endif()
 # ---- 自测 ----
 if(HWP_BUILD_TESTS)
   enable_testing()
-  add_executable(hwp_selftest tests/selftest.cpp)
+  add_executable(hwp_selftest tests/selftest.cpp
+                 src/client/local_proxy.cpp src/client/tunnel.cpp)
   target_link_libraries(hwp_selftest PRIVATE hwp_core)
   add_test(NAME selftest COMMAND hwp_selftest)
 
