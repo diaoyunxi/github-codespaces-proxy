@@ -3,6 +3,15 @@
 #include <cstdio>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <chrono>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <netinet/in.h>
+#include <sys/socket.h>
+#endif
 
 #include "../src/client/local_proxy.hpp"
 #include "../src/client/tunnel.hpp"
@@ -274,6 +283,49 @@ static void testWsUrl() {
   CHECK(!parseWsUrl("ws:///", u), "ws rejects empty host");
 }
 
+/** readUntil 找到分隔符后不能丢弃同一批读到的后续字节（如 POST 请求体）。 */
+static void testReadUntilPreservesTail() {
+  std::string err;
+  auto listener = TcpSocket::listenOn("127.0.0.1", 0, &err);
+  CHECK(listener != nullptr, "loopback listener created");
+  if (!listener) return;
+
+  sockaddr_storage ss{};
+  socklen_t slen = sizeof(ss);
+  if (::getsockname(listener->fd(), reinterpret_cast<sockaddr*>(&ss), &slen) != 0) return;
+  uint16_t port = 0;
+  if (ss.ss_family == AF_INET) {
+    port = ntohs(reinterpret_cast<sockaddr_in*>(&ss)->sin_port);
+  } else if (ss.ss_family == AF_INET6) {
+    port = ntohs(reinterpret_cast<sockaddr_in6*>(&ss)->sin6_port);
+  }
+  CHECK(port != 0, "ephemeral port resolved");
+  if (!port) return;
+
+  auto client = TcpSocket::connectTo("127.0.0.1", port, 2000);
+  auto server = listener->acceptConn(2000);
+  CHECK(client != nullptr && server != nullptr, "loopback connection established");
+  if (!client || !server) return;
+
+  const std::string head = "POST /upload HTTP/1.1\r\nHost: example.com\r\nContent-Length: 11\r\n\r\n";
+  const std::string body = "hello world";
+  const std::string wire = head + body;
+  CHECK(client->writeAll(reinterpret_cast<const uint8_t*>(wire.data()), wire.size()),
+        "write header and body in one send");
+  // 让同一个 TCP 段里的全部字节都到达接收缓冲，消除分片带来的偶发性
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+  std::string got;
+  CHECK(server->readUntil("\r\n\r\n", got, 64 * 1024, 2000), "readUntil finds delimiter");
+  CHECK(got == head, "readUntil returns exactly up to the delimiter");
+
+  uint8_t buf[64];
+  const ssize_t n = server->readSome(buf, sizeof(buf), 2000);
+  CHECK(n == static_cast<ssize_t>(body.size()) &&
+            std::string(reinterpret_cast<char*>(buf), n > 0 ? static_cast<size_t>(n) : 0) == body,
+        "readUntil must not swallow bytes after the delimiter");
+}
+
 int main() {
   testProtocol();
   testSsrf();
@@ -281,6 +333,7 @@ int main() {
   testConnectSpec();
   testPortParsing();
   testWsUrl();
+  testReadUntilPreservesTail();
   std::printf("passed=%d failed=%d\n", g_passed, g_failed);
   return g_failed == 0 ? 0 : 1;
 }

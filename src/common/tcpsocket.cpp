@@ -347,6 +347,15 @@ int TcpSocket::waitReadable(int timeoutMs) {
 
 ssize_t TcpSocket::readSome(uint8_t* buf, size_t len, int timeoutMs) {
   if (!valid()) return -1;
+  {
+    std::lock_guard<std::mutex> lk(pendingMutex_);
+    if (!pending_.empty() && len > 0) {
+      const size_t n = std::min(len, pending_.size());
+      std::memcpy(buf, pending_.data(), n);
+      pending_.erase(0, n);
+      return static_cast<ssize_t>(n);
+    }
+  }
   if (timeoutMs >= 0) {
     int waited = 0;
     const int slice = 200;
@@ -417,7 +426,12 @@ bool TcpSocket::readUntil(const std::string& delim, std::string& out, size_t max
     out.append(reinterpret_cast<char*>(buf), static_cast<size_t>(n));
     const auto pos = out.find(delim);
     if (pos != std::string::npos) {
-      out.resize(pos + delim.size());
+      const size_t end = pos + delim.size();
+      if (end < out.size()) {
+        std::lock_guard<std::mutex> lk(pendingMutex_);
+        pending_.append(out, end, out.size() - end);
+      }
+      out.resize(end);
       return true;
     }
   }
