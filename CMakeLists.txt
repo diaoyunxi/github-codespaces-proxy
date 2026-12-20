@@ -95,6 +95,10 @@ if(HWP_BUILD_TESTS)
   target_link_libraries(hwp_selftest PRIVATE hwp_core)
   add_test(NAME selftest COMMAND hwp_selftest)
 
+  add_executable(hwp_control_session_id_test tests/test_control_session_id.cpp)
+  target_link_libraries(hwp_control_session_id_test PRIVATE hwp_core)
+  add_test(NAME control_session_id COMMAND hwp_control_session_id_test)
+
   # 端到端联调（可选，需要 node 起测试目标服务）
   find_program(NODE_EXECUTABLE node)
   option(HWP_BUILD_E2E "Register end-to-end tests (needs node + openssl + curl)" OFF)

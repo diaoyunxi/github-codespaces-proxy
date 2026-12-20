@@ -18,6 +18,22 @@ std::vector<DnsRecord> lookupAll(const std::string& host) {
   return out;
 }
 
+/** 控制消息里的 sessionId 必须严格是 [kSessionIdMin, kSessionIdMax] 内的整数。
+ *  JSON 数字按 double 解析：1.5 直接 static_cast 会截断成 1 而误操作别的会话，
+ *  inf / NaN / 越界值转换成 uint32_t 更是未定义行为。 */
+bool controlSessionId(const JsonObject& msg, uint32_t* out) {
+  const auto it = msg.find("sessionId");
+  if (it == msg.end() || !it->second.isNumber) return false;
+  const double n = it->second.num;
+  if (!std::isfinite(n) || std::floor(n) != n ||
+      n < static_cast<double>(kSessionIdMin) ||
+      n > static_cast<double>(kSessionIdMax)) {
+    return false;
+  }
+  *out = static_cast<uint32_t>(n);
+  return true;
+}
+
 }  // namespace
 
 SessionManager::SessionManager(std::shared_ptr<WebSocket> ws, std::string clientIp,
@@ -77,13 +93,7 @@ void SessionManager::handleConnect(const JsonObject& msg) {
     // 即便其它字段非法，sessionId 有效时也要原样回带，否则客户端的
     // pending 会话匹配不上错误响应，调用方永远收不到回调。
     uint32_t rejectedId = 0;
-    if (auto it = msg.find("sessionId"); it != msg.end() && it->second.isNumber) {
-      const double n = it->second.num;
-      if (std::isfinite(n) && std::floor(n) == n && n >= 1.0 &&
-          n <= static_cast<double>(kSessionIdMax)) {
-        rejectedId = static_cast<uint32_t>(n);
-      }
-    }
+    controlSessionId(msg, &rejectedId);
     sendError(rejectedId, reason.empty() ? "invalid connect message" : reason);
     return;
   }
@@ -219,12 +229,12 @@ void SessionManager::handleData(const uint8_t* data, size_t len) {
 
 void SessionManager::handleHalfClose(const JsonObject& msg) {
   if (closed_.load()) return;
-  const auto itId = msg.find("sessionId");
-  if (itId == msg.end() || !itId->second.isNumber) return;
+  uint32_t sessionId = 0;
+  if (!controlSessionId(msg, &sessionId)) return;
   std::shared_ptr<Session> session;
   {
     std::lock_guard<std::mutex> lk(mutex_);
-    const auto it = sessions_.find(static_cast<uint32_t>(itId->second.num));
+    const auto it = sessions_.find(sessionId);
     if (it == sessions_.end()) return;
     session = it->second;
   }
@@ -234,12 +244,12 @@ void SessionManager::handleHalfClose(const JsonObject& msg) {
 }
 
 void SessionManager::handleClose(const JsonObject& msg) {
-  const auto itId = msg.find("sessionId");
-  if (itId == msg.end() || !itId->second.isNumber) return;
+  uint32_t sessionId = 0;
+  if (!controlSessionId(msg, &sessionId)) return;
   std::shared_ptr<Session> session;
   {
     std::lock_guard<std::mutex> lk(mutex_);
-    const auto it = sessions_.find(static_cast<uint32_t>(itId->second.num));
+    const auto it = sessions_.find(sessionId);
     if (it == sessions_.end()) return;
     session = it->second;
   }
