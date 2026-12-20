@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -94,6 +95,10 @@ class TcpSocket {
   socket_t fd_ = kInvalidSocket;
   std::string peer_;
   std::string local_;
+  /** readUntil 分隔符之后被同一批读到的字节，由后续 readSome 优先返回。
+   *  直接 resize 丢弃会吞掉 POST 请求体 / WS 握手后的首个数据帧。 */
+  std::mutex pendingMutex_;
+  std::string pending_;
 };
 
 /** DNS 解析：返回全部地址（含 IPv6），失败返回空 */
