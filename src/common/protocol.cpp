@@ -220,7 +220,10 @@ std::optional<ConnectSpec> parseConnectSpec(const JsonObject& msg, std::string* 
       idNum > static_cast<double>(kSessionIdMax)) {
     return fail("invalid sessionId in connect message");
   }
+  // 必须先确认落在 int/端口有效范围内，再 static_cast；否则超范围的
+  // 有限整数转换成 int 是未定义行为，服务端无法稳定拒绝畸形消息。
   if (!std::isfinite(portNum) || std::floor(portNum) != portNum ||
+      portNum < 1.0 || portNum > 65535.0 ||
       !isValidPort(static_cast<int>(portNum))) {
     return fail("invalid port in connect message");
   }

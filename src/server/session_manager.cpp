@@ -1,5 +1,7 @@
 #include "session_manager.hpp"
 
+#include <cmath>
+
 #include <algorithm>
 #include <cstring>
 #include <set>
@@ -72,7 +74,17 @@ void SessionManager::handleConnect(const JsonObject& msg) {
   std::string reason;
   const auto spec = parseConnectSpec(msg, &reason);
   if (!spec) {
-    sendError(0, reason.empty() ? "invalid connect message" : reason);
+    // 即便其它字段非法，sessionId 有效时也要原样回带，否则客户端的
+    // pending 会话匹配不上错误响应，调用方永远收不到回调。
+    uint32_t rejectedId = 0;
+    if (auto it = msg.find("sessionId"); it != msg.end() && it->second.isNumber) {
+      const double n = it->second.num;
+      if (std::isfinite(n) && std::floor(n) == n && n >= 1.0 &&
+          n <= static_cast<double>(kSessionIdMax)) {
+        rejectedId = static_cast<uint32_t>(n);
+      }
+    }
+    sendError(rejectedId, reason.empty() ? "invalid connect message" : reason);
     return;
   }
   const uint32_t sessionId = spec->sessionId;

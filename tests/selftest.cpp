@@ -239,6 +239,21 @@ static void testPortParsing() {
   CHECK(!parseAbsoluteTarget("http://example.com:70000/x", host, port),
         "parseAbsoluteTarget rejects 70000");
   CHECK(!parseAbsoluteTarget("/relative", host, port), "parseAbsoluteTarget rejects relative");
+
+  // 前导零合法：不能只因为字符串长度 > 5 就拒绝
+  CHECK(parsePortString("00000080", port) && port == 80, "parsePortString leading zeroes");
+  CHECK(parsePortString("0000065535", port) && port == 65535,
+        "parsePortString long leading zeroes");
+  CHECK(!parsePortString("0000065536", port), "parsePortString leading zeroes out of range");
+  // 非 IPv6 authority 的冒号必须当作显式端口分隔符
+  CHECK(!parseHostHeader("example.com:", 80, host, port), "parseHostHeader rejects empty port");
+  CHECK(!parseHostHeader("example.com:http", 80, host, port),
+        "parseHostHeader rejects non-digit port");
+  CHECK(!parseHostHeader("example.com:443:80", 80, host, port),
+        "parseHostHeader rejects multiple colons");
+  ParsedUrl u;
+  CHECK(parseWsUrl("ws://example.com:00000080/", u) && u.port == 80,
+        "parseWsUrl leading-zero port");
 }
 
 static void testWsUrl() {
